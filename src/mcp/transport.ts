@@ -18,6 +18,7 @@ function createHttpTransport(config: MCPHttpConfig): Transport {
     ? new ClientCredentialsProvider({
         clientId: config.auth.clientId,
         clientSecret: config.auth.clientSecret,
+        expectedIssuer: config.auth.expectedIssuer,
         clientName: 'mcp-to-skill',
         scope: config.auth.scope,
       })

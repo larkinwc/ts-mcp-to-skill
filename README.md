@@ -143,10 +143,13 @@ Machine-to-machine OAuth client credentials are supported through the MCP SDK:
     "type": "oauth-client-credentials",
     "clientId": "${MCP_CLIENT_ID}",
     "clientSecret": "${MCP_CLIENT_SECRET}",
+    "expectedIssuer": "https://auth.example.com",
     "scope": "mcp:tools"
   }
 }
 ```
+
+Set `expectedIssuer` to the trusted authorization server's exact issuer URL, which may differ from the MCP server URL. Older configurations without it still work but do not pin the issuer.
 
 Literal values still work, but generation warns when likely secrets would be copied. Missing environment references fail with the variable name and never print its value.
 

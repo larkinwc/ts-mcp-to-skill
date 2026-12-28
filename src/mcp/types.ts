@@ -17,6 +17,7 @@ export interface MCPOAuthClientCredentialsConfig {
   type: 'oauth-client-credentials';
   clientId: string;
   clientSecret: string;
+  expectedIssuer?: string;
   scope?: string;
 }
 

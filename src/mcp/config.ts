@@ -29,6 +29,7 @@ const oauthClientCredentialsSchema = z.object({
   type: z.literal('oauth-client-credentials'),
   clientId: z.string().min(1),
   clientSecret: z.string().min(1),
+  expectedIssuer: z.url().optional(),
   scope: z.string().min(1).optional(),
 }).strict();
 

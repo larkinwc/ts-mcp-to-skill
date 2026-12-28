@@ -56,6 +56,7 @@ test('resolves secret references without persisting resolved values', () => {
       type: 'oauth-client-credentials',
       clientId: '${CLIENT_ID}',
       clientSecret: '${CLIENT_SECRET}',
+      expectedIssuer: 'https://auth.example.com',
     },
   }).servers.remote;
 
@@ -72,6 +73,7 @@ test('resolves secret references without persisting resolved values', () => {
     assert.fail('expected OAuth client credentials');
   }
   assert.equal(resolved.auth.clientSecret, 'client-secret');
+  assert.equal(resolved.auth.expectedIssuer, 'https://auth.example.com');
   assert.equal(parsed.auth?.type, 'oauth-client-credentials');
   if (parsed.auth?.type === 'oauth-client-credentials') {
     assert.equal(parsed.auth.clientSecret, '${CLIENT_SECRET}');
