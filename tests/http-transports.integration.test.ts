@@ -180,7 +180,7 @@ test('performs OAuth client-credentials discovery and token exchange', { timeout
   await new Promise<void>((resolve) => httpServer.once('listening', resolve));
   const port = (httpServer.address() as AddressInfo).port;
   baseUrl = `http://127.0.0.1:${port}`;
-  const executor = new MCPExecutor({
+  const createExecutor = (expectedIssuer: string) => new MCPExecutor({
     name: 'oauth-fixture',
     type: 'http',
     url: `${baseUrl}/mcp`,
@@ -188,16 +188,23 @@ test('performs OAuth client-credentials discovery and token exchange', { timeout
       type: 'oauth-client-credentials',
       clientId: 'test-client',
       clientSecret: 'test-secret',
+      expectedIssuer,
       scope: 'mcp:tools',
     },
   });
 
+  const executor = createExecutor(baseUrl);
+  const mismatched = createExecutor(`${baseUrl}/other-issuer`);
   try {
+    await assert.rejects(mismatched.callTool('echo', { text: 'blocked' }), /issuer/i);
+    assert.equal(tokenRequests, 0);
+
     const result = await executor.callTool('echo', { text: 'oauth' });
     assert.equal((result as Array<{ text: string }>)[0].text, 'oauth');
     assert.equal(tokenRequests, 1);
     assert.ok(authenticatedRequests >= 1);
   } finally {
+    await mismatched.close();
     await executor.close();
     await new Promise<void>((resolve, reject) =>
       httpServer.close((error) => error ? reject(error) : resolve())
