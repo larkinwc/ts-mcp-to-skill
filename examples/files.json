@@ -1,0 +1,6 @@
+{
+  "name": "notes",
+  "command": "npx",
+  "args": ["-y", "@modelcontextprotocol/server-filesystem@2.6.0", "--read-only", "examples/notes"],
+  "include": ["list_directory", "read_text_file"]
+}

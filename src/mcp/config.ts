@@ -10,9 +10,16 @@ import type {
 
 const stringMapSchema = z.record(z.string(), z.string());
 
-const stdioConfigSchema = z.object({
+const toolPatterns = z.array(z.string().trim().min(1)).optional();
+const serverOptions = {
   name: z.string().min(1),
   description: z.string().optional(),
+  include: toolPatterns,
+  exclude: toolPatterns,
+};
+
+const stdioConfigSchema = z.object({
+  ...serverOptions,
   type: z.literal('stdio').optional(),
   command: z.string().min(1),
   args: z.array(z.string()).optional(),
@@ -34,8 +41,7 @@ const oauthClientCredentialsSchema = z.object({
 }).strict();
 
 const httpConfigSchema = z.object({
-  name: z.string().min(1),
-  description: z.string().optional(),
+  ...serverOptions,
   type: z.enum(['http', 'sse']),
   url: z.url(),
   headers: stringMapSchema.optional(),
@@ -131,18 +137,17 @@ export function selectServerConfigs(
   document: MCPConfigDocument,
   options: { server?: string; all?: boolean }
 ): MCPServerConfig[] {
-  if (options.server && options.all) {
+  if (options.server !== undefined && options.all) {
     throw new Error('Use either --server or --all, not both');
   }
 
-  if (options.server) {
-    const selected = document.servers[options.server];
-    if (!selected) {
+  if (options.server !== undefined) {
+    if (!Object.hasOwn(document.servers, options.server)) {
       throw new Error(
         `MCP server "${options.server}" was not found. Available servers: ${Object.keys(document.servers).join(', ')}`
       );
     }
-    return [selected];
+    return [document.servers[options.server]];
   }
 
   const configs = Object.values(document.servers);
@@ -297,7 +302,8 @@ export async function loadToolSnapshot(path: string): Promise<ToolSnapshot> {
     raw = JSON.parse(await fs.readFile(path, 'utf-8'));
   } catch (error) {
     throw new Error(
-      `Could not read tool snapshot ${path}: ${error instanceof Error ? error.message : String(error)}`
+      `Could not read tool snapshot ${path}: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error }
     );
   }
 

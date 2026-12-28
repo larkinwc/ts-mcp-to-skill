@@ -72,6 +72,23 @@ function formatSignature(tool: MCPTool): string {
   return params ? `${tool.name}(${params})` : tool.name;
 }
 
+export function validateTemplate(template: string): void {
+  if (/^\s*---[ \t]*\r?\n/.test(template)) {
+    throw new Error('Skill template must contain only the body, without YAML frontmatter');
+  }
+  if (!template.includes('{{tools}}')) {
+    throw new Error('Skill template must include {{tools}}');
+  }
+  if (template.includes(CUSTOM_CONTENT_START) || template.includes(CUSTOM_CONTENT_END)) {
+    throw new Error('Skill template must not include managed custom instruction markers');
+  }
+  for (const [placeholder] of template.matchAll(/\{\{[^{}]*\}\}/g)) {
+    if (!['{{server}}', '{{version}}', '{{exec}}', '{{tools}}'].includes(placeholder)) {
+      throw new Error(`Unknown skill template placeholder: ${placeholder}`);
+    }
+  }
+}
+
 /**
  * Generate SKILL.md content for a skill.
  */
@@ -79,8 +96,10 @@ export function generateSkillMd(
   serverName: string,
   tools: MCPTool[],
   version: string,
-  customContent = 'Add project-specific guidance here. This section is preserved by `mcp-to-skill refresh`.'
+  customContent = 'Add project-specific guidance here. This section is preserved by `mcp-to-skill refresh`.',
+  template?: string
 ): string {
+  if (template !== undefined) validateTemplate(template);
   const skillName = skillNameFromServerName(serverName);
   const toolList = tools
     .map((tool) => {
@@ -94,26 +113,33 @@ export function generateSkillMd(
   const toolCount = tools.length;
   const npxCmd = `npx -y mcp-to-skill@${version} exec`;
 
-  return `---
+  const frontmatter = `---
 name: ${JSON.stringify(skillName)}
 description: ${JSON.stringify(`Dynamic access to ${serverName} MCP server (${toolCount} tools)`)}
 version: ${JSON.stringify(version)}
----
+---`;
+  const custom = `## Custom Instructions
+
+${CUSTOM_CONTENT_START}
+${customContent}
+${CUSTOM_CONTENT_END}`;
+
+  if (template !== undefined) {
+    const values: Record<string, string> = {
+      server: serverName,
+      version,
+      exec: npxCmd,
+      tools: toolList,
+    };
+    const body = template.replace(/\{\{(\w+)\}\}/g, (_, key: string) => values[key]);
+    return `${frontmatter}\n\n${body.trimEnd()}\n\n${custom}\n`;
+  }
+
+  return `${frontmatter}
 
 # ${serverName} Skill
 
 This skill provides dynamic access to the ${serverName} MCP server without loading all tool definitions into context.
-
-## Context Efficiency
-
-Traditional MCP approach:
-- All ${toolCount} tools loaded at startup
-- Estimated context: ${toolCount * 500} tokens
-
-This skill approach:
-- Metadata only: ~100 tokens
-- Full instructions (when used): ~5k tokens
-- Tool execution: 0 tokens (runs externally)
 
 ## How This Works
 
@@ -172,11 +198,7 @@ User: "Use ${serverName} to do X"
 ${npxCmd} --config "$SKILL_DIR/mcp-config.json" --call-file "/tmp/mcp-call.json"
 \`\`\`
 
-## Custom Instructions
-
-${CUSTOM_CONTENT_START}
-${customContent}
-${CUSTOM_CONTENT_END}
+${custom}
 
 ## Error Handling
 

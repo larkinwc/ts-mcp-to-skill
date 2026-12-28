@@ -36,7 +36,8 @@ function createHttpTransport(config: MCPHttpConfig): Transport {
 
 export function createMCPTransport(
   unresolvedConfig: MCPServerConfig,
-  environment: NodeJS.ProcessEnv = process.env
+  environment: NodeJS.ProcessEnv = process.env,
+  stderr?: 'inherit' | 'ignore'
 ): Transport {
   const config = resolveConfigEnvironment(unresolvedConfig, environment);
   if (isHttpConfig(config)) {
@@ -48,13 +49,17 @@ export function createMCPTransport(
     args: config.args ?? [],
     env: config.env,
     cwd: config.cwd,
+    stderr,
   });
 }
+
+export class MCPConnectionError extends Error {}
 
 export async function connectMCPClient(
   config: MCPServerConfig,
   purpose: 'introspector' | 'executor',
-  environment: NodeJS.ProcessEnv = process.env
+  environment: NodeJS.ProcessEnv = process.env,
+  stderr?: 'inherit' | 'ignore'
 ): Promise<Client> {
   const client = new Client(
     { name: `mcp-to-skill-${purpose}`, version: PACKAGE_VERSION },
@@ -62,13 +67,13 @@ export async function connectMCPClient(
   );
 
   try {
-    await client.connect(createMCPTransport(config, environment));
+    await client.connect(createMCPTransport(config, environment, stderr));
     return client;
   } catch (error) {
     await client.close().catch(() => undefined);
     const transport = config.type ?? 'stdio';
     const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(
+    throw new MCPConnectionError(
       `Could not connect to MCP server "${config.name}" using ${transport}: ${detail}`,
       { cause: error }
     );

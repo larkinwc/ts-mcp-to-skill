@@ -1,6 +1,11 @@
-export interface MCPStdioConfig {
+interface MCPServerOptions {
   name: string;
   description?: string;
+  include?: string[];
+  exclude?: string[];
+}
+
+export interface MCPStdioConfig extends MCPServerOptions {
   type?: 'stdio';
   command: string;
   args?: string[];
@@ -25,9 +30,7 @@ export type MCPHttpAuthConfig =
   | MCPBearerAuthConfig
   | MCPOAuthClientCredentialsConfig;
 
-export interface MCPHttpConfig {
-  name: string;
-  description?: string;
+export interface MCPHttpConfig extends MCPServerOptions {
   type: 'http' | 'sse';
   url: string;
   headers?: Record<string, string>;
