@@ -27,4 +27,6 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+      - name: Check built CLI version
+        run: test "$(node dist/index.js --version)" = "$(node -p "require('./package.json').version")"
       - run: npm audit --omit=dev

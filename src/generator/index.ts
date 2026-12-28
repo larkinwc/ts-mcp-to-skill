@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { introspectMCPServer } from '../mcp/client';
+import { filterTools } from '../mcp/filter';
 import {
   findLiteralSecretWarnings,
   makeConfigPortable,
@@ -12,12 +13,14 @@ import type {
   ToolSnapshot,
 } from '../mcp/types';
 import { PACKAGE_VERSION } from '../version';
-import { generateSkillMd } from './skill-md';
+import { generateSkillMd, validateTemplate } from './skill-md';
 
 export interface GenerateOptions {
   allowEmpty?: boolean;
   tools?: MCPTool[];
   customContent?: string;
+  template?: string;
+  exclusive?: boolean;
   quiet?: boolean;
 }
 
@@ -32,6 +35,7 @@ export interface GenerateResult {
 
 export class MCPSkillGenerator {
   private readonly outputDir: string;
+  private readonly portableConfig: MCPServerConfig;
 
   constructor(
     private readonly config: MCPServerConfig,
@@ -39,11 +43,19 @@ export class MCPSkillGenerator {
     private readonly options: GenerateOptions = {}
   ) {
     this.outputDir = path.resolve(outputDir);
+    this.portableConfig = makeConfigPortable(config);
   }
 
   async generate(): Promise<GenerateResult> {
+    const result = await this.prepare();
+    await this.write(result);
+    return result;
+  }
+
+  async prepare(): Promise<GenerateResult> {
+    if (this.options.template !== undefined) validateTemplate(this.options.template);
     const warnings: string[] = [];
-    let tools = this.options.tools;
+    let tools = this.options.tools && filterTools(this.config, this.options.tools);
     let source: GenerateResult['source'] = tools ? 'snapshot' : 'live';
 
     if (!this.options.quiet) {
@@ -70,8 +82,7 @@ export class MCPSkillGenerator {
       );
     }
 
-    const portableConfig = makeConfigPortable(this.config);
-    const literalSecrets = findLiteralSecretWarnings(portableConfig);
+    const literalSecrets = findLiteralSecretWarnings(this.portableConfig);
     if (literalSecrets.length > 0) {
       warnings.push(
         `Generated configuration contains literal secret-like values (${literalSecrets.join(', ')}). Replace them with environment references such as \${MCP_TOKEN} before committing the skill.`
@@ -85,34 +96,6 @@ export class MCPSkillGenerator {
       tools,
     };
 
-    await fs.mkdir(this.outputDir, { recursive: true });
-    await Promise.all([
-      fs.writeFile(
-        path.join(this.outputDir, 'SKILL.md'),
-        generateSkillMd(
-          this.config.name,
-          tools,
-          PACKAGE_VERSION,
-          this.options.customContent
-        ),
-        'utf-8'
-      ),
-      fs.writeFile(
-        path.join(this.outputDir, 'mcp-config.json'),
-        `${JSON.stringify(portableConfig, null, 2)}\n`,
-        'utf-8'
-      ),
-      fs.writeFile(
-        path.join(this.outputDir, 'tools.json'),
-        `${JSON.stringify(snapshot, null, 2)}\n`,
-        'utf-8'
-      ),
-    ]);
-
-    if (!this.options.quiet) {
-      this.printSummary(tools.length, warnings);
-    }
-
     return {
       serverName: this.config.name,
       outputDir: this.outputDir,
@@ -123,11 +106,36 @@ export class MCPSkillGenerator {
     };
   }
 
+  async write(result: GenerateResult): Promise<void> {
+    const { snapshot, warnings, toolCount } = result;
+    const { template, customContent } = this.options;
+    const markdown = generateSkillMd(
+      this.config.name, snapshot.tools, PACKAGE_VERSION, customContent, template
+    );
+    const templatePath = path.join(this.outputDir, 'template.md');
+    const flag = this.options.exclusive ? 'wx' : 'w';
+    await fs.mkdir(this.outputDir, { recursive: true });
+    await Promise.all([
+      fs.writeFile(path.join(this.outputDir, 'SKILL.md'), markdown, { flag }),
+      fs.writeFile(
+        path.join(this.outputDir, 'mcp-config.json'),
+        `${JSON.stringify(this.portableConfig, null, 2)}\n`, { flag, mode: 0o600 }
+      ),
+      fs.writeFile(
+        path.join(this.outputDir, 'tools.json'),
+        `${JSON.stringify(snapshot, null, 2)}\n`, { flag }
+      ),
+      template !== undefined && fs.writeFile(templatePath, template, { flag }),
+    ]);
+    if (!this.options.quiet) this.printSummary(toolCount, warnings);
+  }
+
   private printSummary(toolCount: number, warnings: string[]): void {
-    console.log(`Generated ${toolCount} tools in ${this.outputDir}`);
+    console.log(`Generated ${toolCount} tools in ${path.relative(process.cwd(), this.outputDir) || '.'}`);
     console.log('  - SKILL.md');
     console.log('  - mcp-config.json');
     console.log('  - tools.json');
+    if (this.options.template !== undefined) console.log('  - template.md');
     for (const warning of warnings) console.warn(`Warning: ${warning}`);
   }
 }

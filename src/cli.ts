@@ -2,19 +2,22 @@ import { Command } from 'commander';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { MCPExecutor } from './executor';
-import { compareTools, MCPSkillGenerator } from './generator';
-import {
-  extractCustomContent,
-  skillNameFromServerName,
-} from './generator/skill-md';
+import { analyze } from './analyze';
+import { doctor } from './doctor';
+import { MCPSkillGenerator } from './generator';
+import { skillNameFromServerName } from './generator/skill-md';
+import { withFilters } from './mcp/filter';
+import { loadServerSnapshot } from './mcp/snapshot';
+import { readTemplate, refreshSkill } from './refresh';
+import { installSkill, validateSkill } from './skills';
+import { wizard } from './wizard';
 import { introspectMCPServer } from './mcp/client';
 import {
   loadConfigDocument,
-  loadToolSnapshot,
   parseToolCall,
   selectServerConfigs,
 } from './mcp/config';
-import type { MCPTool, ToolSnapshot } from './mcp/types';
+import type { ToolSnapshot } from './mcp/types';
 import { PACKAGE_VERSION } from './version';
 
 interface SelectionOptions {
@@ -25,6 +28,10 @@ interface SelectionOptions {
 interface GenerateCommandOptions extends SelectionOptions {
   mcpConfig: string;
   outputDir: string;
+  include?: string;
+  exclude?: string;
+  template?: string;
+  exclusive?: boolean;
   tools?: string;
   allowEmpty?: boolean;
   json?: boolean;
@@ -42,23 +49,14 @@ function safeSkillOutputDirectory(root: string, serverName: string): string {
 
 async function generateSkills(options: GenerateCommandOptions): Promise<void> {
   const document = await loadConfigDocument(path.resolve(options.mcpConfig));
-  const configs = selectServerConfigs(document, options);
+  const configs = selectServerConfigs(document, options).map((config) => withFilters(config, options));
   if (options.tools && configs.length !== 1) {
     throw new Error('--tools can only be used when generating one server');
   }
 
   const snapshot = options.tools
-    ? await loadToolSnapshot(path.resolve(options.tools))
+    ? await loadServerSnapshot(options.tools, configs[0].name)
     : undefined;
-  if (
-    snapshot &&
-    snapshot.serverName !== 'unknown' &&
-    snapshot.serverName !== configs[0].name
-  ) {
-    throw new Error(
-      `Tool snapshot is for "${snapshot.serverName}", not "${configs[0].name}"`
-    );
-  }
 
   const outputRoot = path.resolve(options.outputDir);
   const outputDirs = configs.map((config) =>
@@ -76,6 +74,8 @@ async function generateSkills(options: GenerateCommandOptions): Promise<void> {
     const generator = new MCPSkillGenerator(config, outputDir, {
       allowEmpty: options.allowEmpty,
       tools: snapshot?.tools,
+      template: await readTemplate(outputDir, options.template),
+      exclusive: options.exclusive,
       quiet: options.json,
     });
     results.push(await generator.generate());
@@ -112,65 +112,6 @@ async function inspectServers(
   }
 }
 
-async function refreshSkill(options: {
-  skillDir: string;
-  config?: string;
-  tools?: string;
-  allowEmpty?: boolean;
-  json?: boolean;
-}): Promise<void> {
-  const skillDir = path.resolve(options.skillDir);
-  const configPath = path.resolve(options.config ?? path.join(skillDir, 'mcp-config.json'));
-  const document = await loadConfigDocument(configPath);
-  const [config] = selectServerConfigs(document, {});
-  const skillPath = path.join(skillDir, 'SKILL.md');
-  const previousMarkdown = await fs.readFile(skillPath, 'utf-8');
-  const customContent = extractCustomContent(previousMarkdown);
-  let legacyBackup: string | undefined;
-  if (customContent === undefined) {
-    legacyBackup = path.join(skillDir, 'SKILL.md.previous');
-    await fs.writeFile(legacyBackup, previousMarkdown, 'utf-8');
-  }
-
-  let previousTools: MCPTool[] = [];
-  try {
-    previousTools = (await loadToolSnapshot(path.join(skillDir, 'tools.json'))).tools;
-  } catch (error) {
-    if (
-      !(error instanceof Error) ||
-      !error.message.includes('ENOENT')
-    ) {
-      throw error;
-    }
-  }
-
-  const offlineSnapshot = options.tools
-    ? await loadToolSnapshot(path.resolve(options.tools))
-    : undefined;
-  const generator = new MCPSkillGenerator(config, skillDir, {
-    allowEmpty: options.allowEmpty,
-    tools: offlineSnapshot?.tools,
-    customContent,
-    quiet: options.json,
-  });
-  const result = await generator.generate();
-  const changes = compareTools(previousTools, result.snapshot.tools);
-  const refreshResult = { ...result, changes, legacyBackup };
-
-  if (options.json) {
-    console.log(JSON.stringify(refreshResult, null, 2));
-  } else {
-    console.log(
-      `Tool changes: +${changes.added.length} -${changes.removed.length} ~${changes.changed.length}`
-    );
-    if (legacyBackup) {
-      console.warn(
-        `The previous skill lacked managed custom-content markers and was preserved at ${legacyBackup}`
-      );
-    }
-  }
-}
-
 async function readStandardInput(): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) {
@@ -183,12 +124,15 @@ export async function run(argv: string[] = process.argv): Promise<void> {
   const program = new Command();
   program
     .name('mcp-to-skill')
-    .description('Convert MCP servers to Claude Skills with progressive disclosure')
+    .description('Convert MCP servers to Agent Skills with progressive disclosure')
     .version(PACKAGE_VERSION);
 
   program
     .command('generate')
-    .description('Generate a Claude Skill from an MCP server configuration')
+    .description('Generate an Agent Skill from an MCP server configuration')
+    .option('--include <patterns>', 'Allow comma-separated tool names or * patterns')
+    .option('--exclude <patterns>', 'Block matching tools, overriding --include')
+    .option('--template <file>', 'Markdown body template containing {{tools}}')
     .requiredOption('--mcp-config <path>', 'Path to MCP server configuration JSON')
     .requiredOption('--output-dir <path>', 'Output directory for generated skill')
     .option('--server <name>', 'Server to select from a multi-server config')
@@ -197,6 +141,54 @@ export async function run(argv: string[] = process.argv): Promise<void> {
     .option('--allow-empty', 'Allow generation with zero tools')
     .option('--json', 'Emit a machine-readable result')
     .action(generateSkills);
+
+  program
+    .command('wizard')
+    .description('Interactively select an MCP server, output directory and filters')
+    .action(async () => generateSkills({ ...await wizard(), exclusive: true }));
+
+  program
+    .command('doctor')
+    .description('Check configuration and live discovery without calling tools')
+    .requiredOption('--config <path>', 'Path to MCP server configuration JSON')
+    .option('--server <name>', 'Server to check')
+    .option('--all', 'Check every configured server')
+    .option('--json', 'Emit a machine-readable report')
+    .action(doctor);
+
+  program
+    .command('analyze')
+    .description('Compare tool schema, skill metadata and full skill token counts')
+    .requiredOption('--config <path>', 'Path to MCP server configuration JSON')
+    .option('--server <name>', 'Server to analyze')
+    .option('--all', 'Analyze every configured server')
+    .option('--tools <path>', 'Use an offline snapshot for one server')
+    .option('--encoding <encoding>', 'o200k_base (default) or cl100k_base')
+    .option('--json', 'Emit machine-readable token counts')
+    .action(analyze);
+
+  program
+    .command('validate <skill-dir>')
+    .description('Check generated skill files offline')
+    .option('--json', 'Emit a machine-readable result')
+    .action(async (dir: string, options: { json?: boolean }) => {
+      const result = await validateSkill(dir);
+      if (options.json) console.log(JSON.stringify(result, null, 2));
+      else {
+        console.log(`Valid skill: ${result.name} (${result.toolCount} tools)`);
+        for (const warning of result.warnings) console.warn(`Warning: ${warning}`);
+      }
+    });
+
+  program
+    .command('install <skill-dir>')
+    .description('Validate and install a skill into the current project or your home directory')
+    .requiredOption('--agent <agent>', 'claude, codex or cursor')
+    .option('--global', 'Install for the current user instead of this project')
+    .option('--force', 'Replace existing managed files')
+    .action(async (dir: string, options: { agent: string; global?: boolean; force?: boolean }) => {
+      console.log(`Installed skill at ${await installSkill(dir, options)}`);
+    });
 
   program
     .command('inspect')
@@ -215,7 +207,10 @@ export async function run(argv: string[] = process.argv): Promise<void> {
     .option('--tools <path>', 'Use an offline tool snapshot instead of introspection')
     .option('--allow-empty', 'Allow refresh with zero tools')
     .option('--json', 'Emit a machine-readable result')
-    .action((skillDir: string, options) => refreshSkill({ skillDir, ...options }));
+    .option('--dry-run', 'Preview tool changes without writing any files')
+    .option('--template <file>', 'Replace the stored Markdown body template')
+    .option('--watch [seconds]', 'Poll for tool changes every 30 seconds by default')
+    .action(refreshSkill);
 
   program
     .command('exec')

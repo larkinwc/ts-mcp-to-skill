@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -215,8 +215,53 @@ test('keeps multi-server output contained and rejects slug collisions', async ()
   assert.match(collision.stderr, /same output directory/);
 });
 
-test('reports the package version in source mode', () => {
+test('offline refresh previews tool diffs without writes and preserves template and policy', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'mcp-refresh-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const config = path.join(root, 'config.json');
+  const tools = path.join(root, 'tools.json');
+  const template = path.join(root, 'body.md');
+  const dir = path.join(root, 'project');
+  const skill = path.join(dir, 'SKILL.md');
+  const tool = (name: string, description = name) => ({ name, description, inputSchema: {} });
+  await writeFile(config, JSON.stringify({ name: 'docs', command: 'offline' }));
+  await writeFile(template, '# Explore {{server}}\n\n{{tools}}');
+  await writeFile(tools, JSON.stringify([tool('read_one'), tool('read_old')]));
+  const generated = runCli(['generate', '--mcp-config', config, '--tools', tools,
+    '--output-dir', dir, '--template', template, '--include', 'read_*', '--exclude', '*_private']);
+  assert.equal(generated.status, 0, generated.stderr);
+  await rm(template);
+  const original = await readFile(skill, 'utf8');
+  const snapshot = await readFile(path.join(dir, 'tools.json'), 'utf8');
+  const next = [tool('read_one', 'updated'), tool('read_new'), tool('read_private'), tool('write')];
+  await writeFile(tools, JSON.stringify(next));
+  const args = ['refresh', dir, '--tools', tools, '--json'];
+  const preview = runCli([...args, '--dry-run']);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.deepEqual(JSON.parse(preview.stdout).changes, {
+    added: ['read_new'], removed: ['read_old'], changed: ['read_one'],
+  });
+  assert.equal(await readFile(skill, 'utf8'), original);
+  assert.equal(await readFile(path.join(dir, 'tools.json'), 'utf8'), snapshot);
+  const refresh = runCli(args);
+  assert.equal(refresh.status, 0, refresh.stderr);
+  const rendered = await readFile(skill, 'utf8');
+  assert.match(rendered, /# Explore docs/);
+  assert.match(rendered, /read_new/);
+  assert.doesNotMatch(rendered, /read_old|read_private|write/);
+
+  await writeFile(skill, 'Legacy instructions');
+  await writeFile(tools, JSON.stringify({ ...JSON.parse(snapshot), serverName: 'other' }));
+  const mismatch = runCli(args);
+  assert.equal(mismatch.status, 1);
+  assert.match(mismatch.stderr, /other.*docs/);
+  assert.equal(await readFile(skill, 'utf8'), 'Legacy instructions');
+  assert.ok(!(await readdir(dir)).includes('SKILL.md.previous'));
+});
+
+test('reports the package version in source mode', async () => {
   const result = runCli(['--version']);
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout.trim(), '0.3.0');
+  const metadata = JSON.parse(await readFile(path.join(projectRoot, 'package.json'), 'utf-8'));
+  assert.equal(result.stdout.trim(), metadata.version);
 });
